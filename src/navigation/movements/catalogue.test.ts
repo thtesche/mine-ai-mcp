@@ -822,9 +822,12 @@ test("a column is never a landing: no jump onto it, no drop onto it, and a walke
   );
 
   // The same column reached from the lip beside it: entry stays available.
+  // The shaft stands on rock, which is what makes it a shaft rather than a
+  // hanging tip the body slides off into the air.
   const lip = runway([-6, 12], (x) => x >= 1);
   for (let y = 58; y <= 66; y += 1) lip.load({ x: 1, y, z: 0 }, VINE);
   lip.load({ x: 1, y: 67, z: 0 }, SOLID);
+  lip.load({ x: 1, y: 57, z: 0 }, SOLID);
   assert.deepEqual(
     generateFrom(lip, ORIGIN).filter(to(1, 63, 0)).map((movement) => movement.step.kind),
     ["walk"],
@@ -883,6 +886,40 @@ test("a climb never steps off a vine's foot into air that bottoms out in lava", 
     overFloor.map((movement) => movement.step.kind),
     ["climb"],
     "the same step down the vine's foot is kept when it stands on safe footing",
+  );
+});
+
+/**
+ * The same hanging column, entered from the side rather than from its top.
+ *
+ * Reproduced live 2026-11-15 at 91,50,0 in the nether. The route's last step was
+ * `90,50,0>91,50,0:walk` into a weeping vine running from a canopy at y 52 to a
+ * tip at y 46, with fourteen blocks of air below it and a lava lake at y 31. The
+ * body entered the vine, slid at the climbable's pace to the tip, and fell the
+ * rest of the way: the plan had ended, so nothing was left to move it.
+ */
+function sideEntryVine(foot: "lava" | "floor"): MemoryWorld {
+  const world = new MemoryWorld();
+  for (let x = -2; x <= 2; x += 1)
+    for (let z = -2; z <= 2; z += 1) for (let y = 44; y <= 66; y += 1) world.load({ x, y, z }, AIR);
+  for (let x = -2; x <= 0; x += 1) world.load({ x, y: 62, z: 0 }, SOLID); // the ledge the bot stands on
+  for (let y = 58; y <= 63; y += 1) world.load({ x: 1, y, z: 0 }, VINE); // the column
+  world.load({ x: 1, y: 64, z: 0 }, SOLID); // the canopy it hangs from
+  world.load({ x: 1, y: 57, z: 0 }, foot === "floor" ? SOLID : LAVA);
+  return world;
+}
+
+test("a walked entry into a column is refused when the column ends in air over lava", () => {
+  assert.deepEqual(
+    generateFrom(sideEntryVine("lava"), ORIGIN).filter(to(1, 63, 0)).map((movement) => movement.step.kind),
+    [],
+    "walking into a vine whose tip hangs over lava is a slide into the lava, not a step across",
+  );
+
+  assert.deepEqual(
+    generateFrom(sideEntryVine("floor"), ORIGIN).filter(to(1, 63, 0)).map((movement) => movement.step.kind),
+    ["walk"],
+    "the same entry is kept when the column reaches safe footing",
   );
 });
 
