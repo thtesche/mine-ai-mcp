@@ -460,6 +460,29 @@ function ascend(context: MovementGenerationContext, a: Approach, out: MovementCa
   }
 }
 
+/**
+ * Where a body slides to when it enters a climbable column from the side.
+ *
+ * A vine or ladder clamps the descent but never holds the body up: the slide
+ * ends at the column's foot and physics takes over there, so the entry is only
+ * a step if the foot is footing. `false` covers a foot that is air, unloaded,
+ * or a hazard — the search cannot price a fall it cannot see, and a hanging
+ * column is exactly the drop `maximumDrop` will not undo.
+ *
+ * Observed live 2026-11-15 at 91,50,0 in the nether: a weeping vine hung from a
+ * nether_wart canopy at y 52 down to y 46, fourteen blocks of air, then a lava
+ * lake at y 31. The traverse read the vine as support, walked into it, and the
+ * body slid off the tip into the lake.
+ */
+function columnEndsOnFooting(context: MovementGenerationContext, x: number, y: number, z: number): boolean {
+  let foot = isClimbable(look(context, x, y, z)) ? y : y - 1;
+  for (;;) {
+    const support = look(context, x, foot - 1, z);
+    if (!isClimbable(support)) return isSafeSupport(support);
+    foot -= 1;
+  }
+}
+
 /** Across at the same height on a safe floor, swimming when that floor is under source water: Baritone's MovementTraverse. */
 function traverse(context: MovementGenerationContext, a: Approach, out: MovementCandidates): boolean {
   if (a.feet === NO_CELL || a.head === NO_CELL || !isSafeSupport(a.below)) return false;
@@ -473,6 +496,7 @@ function traverse(context: MovementGenerationContext, a: Approach, out: Movement
   // keeps the lateral entry a ladder shaft needs at mid-height. A climbable
   // standing on its own floor is unaffected; only its support is read here.
   const hangingEntry = isClimbable(a.below);
+  if (hangingEntry && !columnEndsOnFooting(context, a.x, a.y, a.z)) return false;
   const kind = isWater(a.target)
     ? "swim"
     : canSprint(context) && !hangingEntry && sprintLookaheadClear(context, a.x, a.y, a.z, a.dx, a.dz)
