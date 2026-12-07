@@ -30,6 +30,8 @@ export const smeltCheckpointSchema = z.strictObject({ phase, requested: count, p
   outputItem: z.string().nullable(), furnaceOutput: count, fuelInserted: count,
   furnaceInput: count, furnaceFuel: count, cookProgress: count.nullable(), fuelProgress: count.nullable(),
   stalledForMs: count });
+export const fishCheckpointSchema = z.strictObject({ phase, requested: count, landed: count, failed: count,
+  casts: count, water: position, shore: position });
 export const barterCheckpointSchema = z.strictObject({ phase, gained: count, requested: count, goldOffers: count, goldSpent: count, goldBudget: count });
 export const equipCheckpointSchema = z.strictObject({ phase, completed: count, requested: count, equipment: equipmentSlotsSchema });
 export const dropCheckpointSchema = z.strictObject({ phase, freeSlots: count,

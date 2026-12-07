@@ -153,6 +153,13 @@ params:
         mob_name: sheep
         drop_name: white_wool
         count: 1
+    - action: fish
+      # EvidenceBot carries no fishing rod, so the refusal is the arranged
+      # boundary: it names the recipe and stops before moving. A successful
+      # cast depends on vanilla bite timing and a shore beside loaded water,
+      # which the repeatable flat tour does not arrange.
+      arguments: { count: 1, max_ms: 30000 }
+      expected_error: "[FISH_NO_ROD]"
     - action: use_container
       arguments:
         operation: inspect
