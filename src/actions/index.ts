@@ -37,6 +37,7 @@ export * from "./destroy-end-crystal/index.js";
 export * from "./drop-item/index.js";
 export * from "./eat-food/index.js";
 export * from "./explore-frontier/index.js";
+export * from "./fish/index.js";
 export * from "./hunt-mob/index.js";
 export * from "./locate-stronghold/index.js";
 export * from "./markdown.js";

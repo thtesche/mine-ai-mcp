@@ -13,7 +13,11 @@
  * The session is bounded three ways - the requested count, `max_ms`, and
  * interruption - and settles with whatever landed, because a survival reflex
  * that takes the body mid-cast is a normal ending here, not a failure: the
- * next tick re-offers the water and the banked fish are already banked.
+ * next tick re-offers the water and the banked fish are already banked. The
+ * budget is spent across every phase - the approach walk, the casts, the
+ * observation window, and the pickup walks - and the bot walks back to the
+ * shore before every cast, because the walk over one catch's drop ends
+ * wherever the drop floated, not at the bank.
  */
 import type { Bot } from "mineflayer";
 import type { Item } from "prismarine-item";
@@ -103,13 +107,46 @@ type Verdict =
   | { readonly kind: "interrupted"; readonly reason: string }
   | { readonly kind: "rod_broke" }
   | { readonly kind: "inventory_full" }
+  | { readonly kind: "approach_lost"; readonly reason: string }
   | { readonly kind: "failed"; readonly error: string };
+
+/** What one catch attempt ended as: a landing, a failure, or a stop the session must honour. */
+type CatchOutcome =
+  | { readonly kind: "landed" }
+  | { readonly kind: "failed" }
+  | { readonly kind: "interrupted" }
+  | { readonly kind: "inventory_full" }
+  | { readonly kind: "approach_failed"; readonly reason: string };
 
 /** A cast that outlived its bound: the bobber is still out there. */
 class CastTimeout extends Error {}
 
 function carriedItemCount(bot: Bot): number {
   return bot.inventory.items().reduce((total, item) => total + item.count, 0);
+}
+
+/** Carried items grouped by registry name; the catch record is named off this. */
+function inventoryByName(bot: Bot): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const item of bot.inventory.items()) counts.set(item.name, (counts.get(item.name) ?? 0) + item.count);
+  return counts;
+}
+
+/**
+ * The item name that grew most since the snapshot, or null when nothing grew.
+ * Inside a few-second window after the reel the only plausible growth is the
+ * catch itself, so a gain that can be named is reported by name - the same
+ * discipline `collect_mob_drop` holds its requested item to - instead of an
+ * anonymous total-count rise that calls any growth a catch.
+ */
+function dominantGain(before: ReadonlyMap<string, number>, bot: Bot): string | null {
+  const after = inventoryByName(bot);
+  let best: { readonly name: string; readonly gained: number } | null = null;
+  for (const name of new Set([...before.keys(), ...after.keys()])) {
+    const gained = (after.get(name) ?? 0) - (before.get(name) ?? 0);
+    if (gained > 0 && (best === null || gained > best.gained)) best = { name, gained };
+  }
+  return best?.name ?? null;
 }
 
 function rodStack(bot: Bot): Item | null {
@@ -143,7 +180,7 @@ function message(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-/** A cell the bot can stand in beside the water: dry, entered, headroom, supported. */
+/** A cell the bot can stand in: dry underfoot, headroom above, solid support below. */
 function standableShore(bot: Bot, cell: Vec3): boolean {
   return (
     isDryPlacementSite(bot.blockAt(cell)) &&
@@ -188,7 +225,13 @@ async function findSpot(bot: Bot, request: FishRequest): Promise<FishSpot | { re
   for (const water of candidates) {
     if (waterlogged(bot, water)) continue;
     for (const direction of HORIZONTAL) {
-      const shore = water.offset(direction.x, 0, direction.z);
+      // A natural pond's bank block sits at the water's own height, so the
+      // standable cell is one step up from the water: feet at water.y+1, the
+      // bank block at water.y below as support - the footing convention
+      // navigate.ts and the brain's standability predicates share. Taking the
+      // neighbour at the water's own y reads the solid bank block itself and
+      // refuses every natural pond before the first cast.
+      const shore = water.offset(direction.x, 1, direction.z);
       if (standableShore(bot, shore)) return { water: water.clone(), shore };
     }
   }
@@ -204,6 +247,8 @@ async function approachShore(
   navigation: NavigationRuntime,
   spot: FishSpot,
   context: ActionContext,
+  dependencies: FishDependencies,
+  deadline: number,
 ): Promise<string | null> {
   const shore = new Vec3(spot.shore.x + 0.5, spot.shore.y, spot.shore.z + 0.5);
   if (bot.entity.position.distanceTo(shore) <= SHORE_REACH) return null;
@@ -211,6 +256,10 @@ async function approachShore(
     movements: createMovements(bot),
     goal: occupyGoal({ x: spot.shore.x, y: spot.shore.y, z: spot.shore.z }, 2),
     signal: context.signal,
+    // The approach spends the session budget like every other phase: a walk
+    // that outlives max_ms stops at the deadline instead of running the loop's
+    // action wait over.
+    timeoutMs: Math.max(0, deadline - dependencies.now()),
   });
   return bot.entity.position.distanceTo(shore) <= SHORE_REACH ? null : describeNavigation(route);
 }
@@ -280,8 +329,7 @@ function recordFailedCatch(state: CatchState, bot: Bot): void {
 
 /**
  * One catch: cast (re-casting once on a lost bobber), then prove the drop by
- * an observed inventory gain. Returns whether the catch landed, failed, or
- * the session was interrupted underneath it.
+ * an observed inventory gain. Returns what the attempt ended as.
  */
 async function landOneCatch(
   bot: Bot,
@@ -291,26 +339,38 @@ async function landOneCatch(
   spot: FishSpot,
   state: CatchState,
   deadline: number,
-): Promise<"landed" | "failed" | "interrupted" | "inventory_full"> {
+): Promise<CatchOutcome> {
   const baseline = snapshotEntityIds(bot);
-  const totalBefore = carriedItemCount(bot);
+  const beforeInventory = inventoryByName(bot);
   const catchTimeoutMs = dependencies.catchTimeoutMs ?? DEFAULT_CATCH_TIMEOUT_MS;
   const catchObservationMs = dependencies.catchObservationMs ?? DEFAULT_CATCH_OBSERVATION_MS;
   const castDeadline = Math.min(deadline, dependencies.now() + catchTimeoutMs);
   let reCasted = false;
 
   while (true) {
+    // Every cast starts from the shore: the pickup walk for the last catch
+    // ends wherever the drop floated - in the water or off the bank - and a
+    // cast launched from there lands on land and never bites, burning the
+    // full catch timeout. Walk back before casting, not once per session.
+    let offStation: string | null;
+    try {
+      offStation = await approachShore(bot, navigation, spot, context, dependencies, deadline);
+    } catch (cause) {
+      if (context.signal?.aborted) return { kind: "interrupted" };
+      return { kind: "approach_failed", reason: message(cause) };
+    }
+    if (offStation !== null) return { kind: "approach_failed", reason: offStation };
     state.casts += 1;
     try {
       await faceWater(bot, spot.water);
       await boundedCast(dependencies.cast(bot), castDeadline, dependencies, context.signal);
       break;
     } catch (cause) {
-      if (context.signal?.aborted) return "interrupted";
+      if (context.signal?.aborted) return { kind: "interrupted" };
       if (cause instanceof CastTimeout) {
         reelInStrayBobber(bot);
         recordFailedCatch(state, bot);
-        return "failed";
+        return { kind: "failed" };
       }
       // The plugin rejects with `Fishing cancelled` when the bobber entity is
       // destroyed - the bot moved, an interruption reached it, or the server
@@ -321,7 +381,7 @@ async function landOneCatch(
         continue;
       }
       recordFailedCatch(state, bot);
-      return "failed";
+      return { kind: "failed" };
     }
   }
 
@@ -330,7 +390,10 @@ async function landOneCatch(
   // never by the empty bobber.
   const sighting = await waitForSignal(
     () => {
-      if (carriedItemCount(bot) > totalBefore) return { kind: "auto" as const };
+      // A named gain is a catch whether or not an entity was ever seen: the
+      // inventory grew by this item inside the window after the reel.
+      const gained = dominantGain(beforeInventory, bot);
+      if (gained !== null) return { kind: "auto" as const, item: gained };
       const entity = findNewItemEntity(bot, {
         baseline,
         source: bot.entity.position,
@@ -340,52 +403,67 @@ async function landOneCatch(
     },
     [bot, bot.inventory],
     [...DROPPED_ITEM_OBSERVATION_EVENTS, "updateSlot"],
-    { timeoutMs: catchObservationMs, context },
+    // The observation window spends the session budget too: at the deadline it
+    // lapses at once instead of adding three seconds past max_ms.
+    { timeoutMs: Math.min(catchObservationMs, Math.max(0, deadline - dependencies.now())), context },
   );
-  if (context.signal?.aborted) return "interrupted";
+  if (context.signal?.aborted) return { kind: "interrupted" };
   if (!sighting) {
     recordFailedCatch(state, bot);
-    return "failed";
+    return { kind: "failed" };
   }
   if (sighting.kind === "auto") {
     state.landed += 1;
     const durability = readRodDurability(bot);
-    state.catches.push({ item: null, position: null, pickup: "auto_pickup", ...durability });
-    return "landed";
+    state.catches.push({ item: sighting.item, position: null, pickup: "auto_pickup", ...durability });
+    return { kind: "landed" };
   }
 
   const entity = bot.entities[sighting.entity.id];
   const itemName = entity ? droppedItemName(entity) : null;
   const position = { x: sighting.entity.position.x, y: sighting.entity.position.y, z: sighting.entity.position.z };
-  const before = carriedItemCount(bot);
+  // The arrival proof pins the caught item when the drop's metadata is
+  // readable - the same discipline `collect_mob_drop` holds its own drops to -
+  // and falls back to the total count only when no name can be read at all.
+  const beforeCount = itemName !== null ? (inventoryByName(bot).get(itemName) ?? 0) : carriedItemCount(bot);
+  const arrived =
+    itemName !== null
+      ? () => (inventoryByName(bot).get(itemName) ?? 0) > beforeCount
+      : () => carriedItemCount(bot) > beforeCount;
   let pickup: ObservedItemPickupResult;
   try {
     pickup = await pickupObservedItem(bot, {
       entityId: sighting.entity.id,
       movements: createMovements(bot),
       navigate: navigation.navigate,
-      hasArrived: () => carriedItemCount(bot) > before,
+      hasArrived: arrived,
       signal: context.signal,
+      // The walk over the drop is bounded by the session deadline: the drop
+      // can float far out over the water, and an unbounded walk is how max_ms
+      // stops meaning anything.
+      timeoutMs: Math.max(0, deadline - dependencies.now()),
     });
   } catch (cause) {
-    if (context.signal?.aborted) return "interrupted";
+    if (context.signal?.aborted) return { kind: "interrupted" };
     recordFailedCatch(state, bot);
-    return "failed";
+    return { kind: "failed" };
   }
   const durability = readRodDurability(bot);
   if (pickup.kind === "collected") {
     state.landed += 1;
-    state.catches.push({ item: itemName, position, pickup: "inventory_delta", ...durability });
-    return "landed";
+    // The drop's own name when its metadata arrived; otherwise the item the
+    // inventory delta names, so a catch is reported by name whenever it can.
+    state.catches.push({ item: itemName ?? dominantGain(beforeInventory, bot), position, pickup: "inventory_delta", ...durability });
+    return { kind: "landed" };
   }
   if (pickup.kind === "inventory_full") {
     recordFailedCatch(state, bot);
-    return "inventory_full";
+    return { kind: "inventory_full" };
   }
   // `not_collected` and `item_gone`: the drop was not walked into the
   // inventory, and an unobserved gain is not a catch.
   recordFailedCatch(state, bot);
-  return "failed";
+  return { kind: "failed" };
 }
 
 function evidence(
@@ -450,6 +528,15 @@ function settle(
         error: fishOutcomes.inventoryFull(state.landed, request.count),
         fish: observed,
       };
+    case "approach_lost":
+      // The bot was walked away from the shore - over the water, after a
+      // catch - and cannot find its way back: every further cast would launch
+      // from the same stranded spot. What landed stays landed.
+      return {
+        status: state.landed > 0 ? "partial" : "failed",
+        error: fishOutcomes.approachStopped(verdict.reason),
+        fish: observed,
+      };
     default:
       return { status: "failed", error: verdict.error, fish: observed };
   }
@@ -487,6 +574,11 @@ export async function fish(
     return settle(bot, request, state, null, inventoryBefore, { kind: "failed", error: found.failure });
   const spot = found;
 
+  // The budget starts before the first step: the approach walk, every cast,
+  // the observation window, and the pickup walk all spend the same max_ms, so
+  // the call cannot outlive it by a long walk over open water.
+  const deadline = dependencies.now() + request.maxMs;
+
   let phase = "approaching";
   context.observeProgress?.(() => ({
     baseline: { inventoryBefore },
@@ -508,18 +600,21 @@ export async function fish(
 
   let routeFailure: string | null;
   try {
-    routeFailure = await approachShore(bot, navigation, spot, context);
+    routeFailure = await approachShore(bot, navigation, spot, context, dependencies, deadline);
   } catch (cause) {
     context.signal?.throwIfAborted();
     routeFailure = message(cause);
   }
-  if (routeFailure !== null)
-    return settle(bot, request, state, spot, inventoryBefore, {
-      kind: "failed",
-      error: fishOutcomes.approachStopped(routeFailure),
-    });
+  if (routeFailure !== null) {
+    // A walk that ran the budget out ends the session as a timeout; any other
+    // stop is the shore simply not being reachable.
+    const verdict: Verdict =
+      dependencies.now() >= deadline
+        ? { kind: "timeout" }
+        : { kind: "failed", error: fishOutcomes.approachStopped(routeFailure) };
+    return settle(bot, request, state, spot, inventoryBefore, verdict);
+  }
 
-  const deadline = dependencies.now() + request.maxMs;
   phase = "fishing";
   let verdict: Verdict = { kind: "failed", error: fishOutcomes.sessionTimeout(0, request.count, request.maxMs) };
   while (true) {
@@ -540,12 +635,21 @@ export async function fish(
       break;
     }
     const outcome = await landOneCatch(bot, navigation, dependencies, context, spot, state, deadline);
-    if (outcome === "interrupted") {
+    if (outcome.kind === "interrupted") {
       verdict = { kind: "interrupted", reason: abortReason(context.signal) };
       break;
     }
-    if (outcome === "inventory_full") {
+    if (outcome.kind === "inventory_full") {
       verdict = { kind: "inventory_full" };
+      break;
+    }
+    if (outcome.kind === "approach_failed") {
+      // The bot cannot get back to the shore: the budget ended the session if
+      // it ran out mid-walk, the shore lost it otherwise.
+      verdict =
+        dependencies.now() >= deadline
+          ? { kind: "timeout" }
+          : { kind: "approach_lost", reason: outcome.reason };
       break;
     }
   }
