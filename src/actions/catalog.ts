@@ -56,6 +56,8 @@ import { EXPLORE_FRONTIER, EXPLORE_FRONTIER_DESCRIPTION, exploreFrontierInputSch
 import { createExploreFrontierAction } from "./explore-frontier/index.js";
 import { COLLECT_MOB_DROP, COLLECT_MOB_DROP_DESCRIPTION, huntMobInputSchema } from "./hunt-mob/contract.js";
 import { createCollectMobDropAction } from "./hunt-mob/index.js";
+import { FISH, FISH_DESCRIPTION, fishInputSchema } from "./fish/contract.js";
+import { createFishAction } from "./fish/index.js";
 import { LOCATE_STRONGHOLD, LOCATE_STRONGHOLD_DESCRIPTION, locateStrongholdInputSchema } from "./locate-stronghold/contract.js";
 import { createLocateStrongholdAction, type StrongholdEyeFlights } from "./locate-stronghold/index.js";
 import { NAVIGATE, NAVIGATE_DESCRIPTION, navigateInputSchema } from "./navigate/contract.js";
@@ -178,6 +180,7 @@ export const ACTION_CATALOG: readonly CatalogEntry[] = Object.freeze([
     (d) => createExploreFrontierAction(d.bot, d.navigation, d.frontier, d.botData)),
   entry(COLLECT_MOB_DROP, COLLECT_MOB_DROP_DESCRIPTION, huntMobInputSchema,
     (d) => createCollectMobDropAction(d.bot, d.navigation, d.combat, d.discarded, undefined, d.budgets)),
+  entry(FISH, FISH_DESCRIPTION, fishInputSchema, (d) => createFishAction(d.bot, d.navigation)),
   entry(ACTIVATE_PORTAL, ACTIVATE_PORTAL_DESCRIPTION, activatePortalInputSchema,
     (d) => createActivatePortalAction(d.bot, d.navigation)),
   entry(LOCATE_STRONGHOLD, LOCATE_STRONGHOLD_DESCRIPTION, locateStrongholdInputSchema,
