@@ -58,7 +58,7 @@ export const fishCatchSchema = z.strictObject({
   item: z
     .string()
     .nullable()
-    .describe("The caught item's registry name; null when the drop's metadata never arrived or it was picked up without an observable drop."),
+    .describe("The caught item's registry name; null only when neither the drop's metadata nor the inventory gain could name it."),
   position: positionSchema.nullable().describe("Where the catch dropped; null when no drop entity was observed."),
   pickup: z
     .enum(["inventory_delta", "auto_pickup", "not_observed"])

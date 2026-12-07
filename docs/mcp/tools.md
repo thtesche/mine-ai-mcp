@@ -490,23 +490,28 @@ are the requested `count` (1-8, default 1), the session budget `max_ms`
 (default 240000, bounded at 300000 to stay inside the loop's action wait), and
 optionally a water cell `x`, `y`, `z` that the loop perceived - given together
 or not at all. Without a cell the action scans loaded water within its
-perception radius, nearest first, and takes the first water with a dry,
-supported shore beside it; waterlogged cells are skipped because a bobber will
-not enter them.
+perception radius, nearest first, and takes the first water whose bank one
+step up is dry and supported - feet at the water's own height plus one, the
+bank block at the water's height below as support, because a natural pond's
+bank sits level with the water; waterlogged cells are skipped because a bobber
+will not enter them.
 
 The action never crafts: it is refused with `[FISH_NO_ROD]` before moving when
 no `fishing_rod` is carried, and the refusal names the vanilla recipe - 3 sticks
 + 2 string - because a stop that does not say what to craft is a stop that will
 be retried unchanged. With a rod the bot walks to the shore cell beside the
-water, faces it, and casts; the cast is held until the bite particle reels it,
-bounded at about 75 seconds per catch, the dropped catch is walked over, and a
-catch counts only when its inventory gain is observed - the same evidence
-standard `collect_mob_drop` holds its drops to - never when the bobber merely
-empties. One lost bobber is re-cast once; a second loss or a drop that cannot
-be observed is counted failed and the session moves on. Each catch reports the
-item registry name, where it dropped, the pickup evidence (`inventory_delta`,
-`auto_pickup`, or `not_observed`), and the rod's remaining durability. The
-session is bounded three ways - the requested count, `max_ms`, and interruption
+water, re-walks to it before every cast - the walk over one catch's drop ends
+wherever the drop floated, not at the bank - faces the water, and casts; the
+cast is held until the bite particle reels it, bounded at about 75 seconds per
+catch, the dropped catch is walked over, and a catch counts only when its
+inventory gain is observed - the same evidence standard `collect_mob_drop`
+holds its drops to - never when the bobber merely empties. One lost bobber is
+re-cast once; a second loss or a drop that cannot be observed is counted failed
+and the session moves on. Each catch reports the item registry name, where it
+dropped, the pickup evidence (`inventory_delta`, `auto_pickup`, or
+`not_observed`), and the rod's remaining durability. The session is bounded
+three ways - the requested count, `max_ms`, which bounds the approach, the
+casts, the observation window, and the pickup walks together, and interruption
 - and settles with whatever landed: a reflex that takes the body mid-cast
 returns partial with the banked catches, or cancelled when nothing landed. Rod
 breakage, a full inventory, and water without a shore are explicit stopping
