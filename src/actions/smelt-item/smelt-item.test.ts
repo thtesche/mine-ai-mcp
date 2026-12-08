@@ -107,6 +107,94 @@ test("smelts the requested input and reports output actually taken into inventor
   assert.equal(result.smelt.fuelInventoryAfter, 0);
 });
 
+test("a lava bucket burns as fuel, one bucket for the batch, and the bucket comes back", async () => {
+  // The Nether's own fuel: a lava bucket smelts a hundred (vanilla), so one
+  // bucket covers a whole batch, and the server leaves the bucket in the fuel
+  // slot as the burn runs down - recovery takes it home like any residual.
+  const items: FakeStack[] = [
+    { name: "raw_iron", count: 3 },
+    { name: "lava_bucket", count: 1 },
+  ];
+  const adjust = (name: string, delta: number) => {
+    const stack = items.find((candidate) => candidate.name === name);
+    if (stack) stack.count += delta;
+    else items.push({ name, count: delta, type: registry.itemsByName[name]!.id });
+    if (stack && stack.count === 0) items.splice(items.indexOf(stack), 1);
+  };
+  let input: { name: string; count: number } | null = null;
+  let fuel: { name: string; count: number; type: number; stackSize: number } | null = null;
+  let output: { name: string; count: number; type: number; stackSize: number; slot: number } | null = null;
+  const take = (slot: { name: string; count: number } | null) => {
+    if (slot) adjust(slot.name, slot.count);
+    return slot;
+  };
+  const furnace = {
+    inputItem: () => input,
+    fuelItem: () => fuel,
+    outputItem: () => output,
+    putInput: async (_type: number, _metadata: null, count: number) => {
+      adjust("raw_iron", -count);
+      input = { name: "raw_iron", count };
+    },
+    putFuel: async (_type: number, _metadata: null, count: number) => {
+      adjust("lava_bucket", -count);
+      // Vanilla: the lava becomes the furnace's burn time; the bucket stays in
+      // the fuel slot until the burn is spent.
+      fuel = { name: "bucket", count: 1, type: registry.itemsByName.bucket!.id, stackSize: 16 };
+      input = null;
+      output = { name: "iron_ingot", count: 3, type: registry.itemsByName.iron_ingot!.id, stackSize: 64, slot: 2 };
+    },
+    takeInput: async () => take(input),
+    // The real window clears the slot when the bucket is taken; without this the
+    // residual recovery would read the bucket twice.
+    takeFuel: async () => { const taken = take(fuel); fuel = null; return taken; },
+    takeOutput: async () => take(output),
+    close: () => undefined,
+  };
+  const bot = botFixture({ items, blocks: { "2,64,0": "furnace" } });
+  bot.clickWindow = async (slot) => {
+    if (slot !== 2 || !output) return;
+    adjust(output.name, output.count);
+    output = null;
+  };
+  const dependencies: SmeltItemDependencies = {
+    openFurnace: async () => furnace as never,
+    now: Date.now,
+    pause: async () => undefined,
+  };
+
+  const result = await smeltItem(
+    bot,
+    navigation,
+    { itemName: "raw_iron", count: 3, fuelItemName: "lava_bucket", x: 2, y: 64, z: 0 },
+    {},
+    dependencies,
+  );
+
+  assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+  assert.equal(result.smelt.produced, 3);
+  assert.equal(result.smelt.fuelInserted, 1);   // one bucket: a hundred smelts' worth
+  assert.equal(result.smelt.fuelInventoryAfter, 0);
+  assert.equal(result.smelt.fuelRecovered, 1);  // the bucket comes back out of the fuel slot
+  assert.equal(items.find((item) => item.name === "lava_bucket")?.count, undefined);
+  assert.equal(items.find((item) => item.name === "bucket")?.count, 1);
+});
+
+test("a bucket of water is not a fuel", async () => {
+  const bot = botFixture({ items: [{ name: "raw_iron", count: 3 }, { name: "water_bucket", count: 1 }] });
+  const result = await smeltItem(
+    bot,
+    navigation,
+    { itemName: "raw_iron", count: 3, fuelItemName: "water_bucket", x: 2, y: 64, z: 0 },
+    {},
+    { openFurnace: async () => { throw new Error("the fuel gate must refuse before the furnace opens"); },
+      now: Date.now, pause: async () => undefined },
+  );
+
+  assert.equal(result.status, "failed");
+  assert.match(result.error, /SMELT_FUEL_UNSUPPORTED.*water_bucket/);
+});
+
 test("snapshots the output stack before a shift-click merges it into carried ingots", async () => {
   // The combined workshop cooked both batches, but reported 0/9 on the second:
   // prismarine-windows.fillSlotWithItem mutates the source count to zero.

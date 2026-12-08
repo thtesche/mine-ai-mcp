@@ -78,6 +78,10 @@ function fuelCapacity(name: string): number {
   if (name === "coal_block") return 80;
   if (name === "dried_kelp_block") return 20;
   if (name === "blaze_rod") return 12;
+  // The Nether's own fuel: a lava bucket smelts a hundred (vanilla), and the
+  // bucket comes back - the server leaves it in the fuel slot as the burn runs
+  // down, and recovery takes it home like any residual.
+  if (name === "lava_bucket") return 100;
   if (name.endsWith("_planks") || name.endsWith("_log") || name.endsWith("_wood")) return 1.5;
   if (name === "stick") return 0.5;
   return 0;
