@@ -57,7 +57,19 @@ const server = createServer(async (request, response) => {
     return;
   }
   if (request.url === "/crash") {
-    process.exit(23);
+    // A runtime that dies mid-flight leaves its stack behind. The write lands
+    // before the exit so the supervisor has it when it records the verdict;
+    // the delay also proves the capture outlives the request that triggered it.
+    process.stderr.write("TypeError: fixture crashed on a live request\n    at crash (wedged-runtime.ts:60:17)\n");
+    setTimeout(() => process.exit(23), 50);
+    return;
+  }
+  if (request.url === "/orphan") {
+    // A settled result no caller retrieved, reported over IPC the way the real
+    // runtime reports it, then the runtime dies before anyone retrieves it.
+    process.send?.({ kind: "unretrieved", unretrieved: [{ actionId: "orphan-action-9", action: "fish_item" }] });
+    setTimeout(() => process.exit(9), 100);
+    return; // Never answered: the pending request must fail with the runtime.
   }
   if (request.url === "/sse-hang") {
     response.writeHead(200, { "content-type": "text/event-stream" });
