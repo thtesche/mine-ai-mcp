@@ -17,6 +17,7 @@ import {
   type RuntimeActivity,
 } from "./runtime-liveness.js";
 import type { OperatorNotices } from "./operator-notices.js";
+import type { UnretrievedResult } from "../runner/async-actions.js";
 
 const envelopeSchema = z.object({
   id: z.union([z.string(), z.number()]).optional(),
@@ -34,6 +35,8 @@ interface PendingRequest {
 }
 interface RuntimeFailure {
   readonly actionId?: string;
+  /** The settled result the dead runtime left unretrieved, when it reported one before dying. */
+  readonly unretrievedActionId?: string;
   readonly code: "RUNTIME_UNRESPONSIVE" | "RUNTIME_EXITED";
   readonly observedAt: string;
   readonly message: string;
@@ -93,6 +96,23 @@ export async function startMcpSupervisor(options: McpSupervisorOptions) {
   const pending = new Set<PendingRequest>();
   let activity: RuntimeActivity | null = null;
   let heartbeat: Extract<z.infer<typeof runtimeMessageSchema>, { kind: "heartbeat" }> | null = null;
+  // The latest unretrieved set the runtime reported. Kept even as the runtime
+  // keeps working, so the failure verdict can name the result it would orphan.
+  let unretrieved: UnretrievedResult[] = [];
+  // The runtime's stderr, piped instead of inherited so its crash stack is kept
+  // for the incident even when the process is already gone. Bounded to the most
+  // recent bytes; every chunk is also forwarded to this process's stderr, so the
+  // host log keeps the live stream it used to inherit.
+  const stderrTail: Buffer[] = [];
+  let stderrTailBytes = 0;
+  const STDERR_TAIL_BYTES = 32 * 1024;
+  const recordStderr = (chunk: Buffer) => {
+    process.stderr.write(chunk);
+    stderrTail.push(chunk);
+    stderrTailBytes += chunk.length;
+    while (stderrTailBytes > STDERR_TAIL_BYTES && stderrTail.length > 1) stderrTailBytes -= stderrTail.shift()!.length;
+  };
+  const stderrText = () => (stderrTail.length === 0 ? "" : Buffer.concat(stderrTail).toString("utf8"));
   const recorder = new IncidentRecorder(
     { instanceId: options.instanceId, source: options.source },
     (capture) =>
@@ -139,6 +159,10 @@ export async function startMcpSupervisor(options: McpSupervisorOptions) {
       activity,
       activityAgeMs: activity === null ? null : Date.now() - activity.observedAt,
       pending: [...pending].map(({ id, method, tool, path, httpMethod }) => ({ id, method, tool, path, httpMethod })),
+      // The orphaned result the caller is owed, and the runtime's last words on
+      // stderr, so the incident attributes a death that named nothing itself.
+      ...(unretrieved.length > 0 ? { unretrieved } : {}),
+      ...(stderrTail.length > 0 ? { stderrTail: stderrText() } : {}),
     });
     // Stop only the child we spawned. SIGKILL also covers an event loop that
     // cannot process SIGTERM; it never asks that loop to perform its own rescue.
@@ -161,6 +185,10 @@ export async function startMcpSupervisor(options: McpSupervisorOptions) {
     const failure: RuntimeFailure = {
       ...(activity?.active.find((scope) => scope.owner.actionId)?.owner.actionId
         ? { actionId: activity.active.find((scope) => scope.owner.actionId)!.owner.actionId! } : {}),
+      // The retrieval gate admits one successor only after the preceding result
+      // is collected, so at most one record is ever outstanding; name it so the
+      // caller can retrieve the orphan the dead runtime left behind.
+      ...(unretrieved[0] ? { unretrievedActionId: unretrieved[0].actionId } : {}),
       code,
       observedAt,
       message: `${message} Failure observed at ${observedAt}; this runtime has been stopped and requires a restart.`,
@@ -249,13 +277,18 @@ export async function startMcpSupervisor(options: McpSupervisorOptions) {
   });
   child = spawn(options.executable, [...options.args], {
     windowsHide: true,
-    stdio: ["ignore", "inherit", "inherit", "ipc"],
+    // stderr is piped, not inherited: a crash stack is kept for the incident
+    // even when the process is already gone, and forwarded to this stream so
+    // the host log keeps every line the child used to write directly to it.
+    stdio: ["ignore", "inherit", "pipe", "ipc"],
   });
+  child.stderr?.on("data", recordStderr);
   child.on("message", (raw: unknown) => {
     const parsed = runtimeMessageSchema.safeParse(raw);
     if (!parsed.success || state.kind === "failed" || state.kind === "failing") return;
     const event = parsed.data;
-    if (event.kind !== "ready") activity = event.activity;
+    if (event.kind === "heartbeat" || event.kind === "execution") activity = event.activity;
+    if (event.kind === "unretrieved") unretrieved = event.unretrieved;
     recorder.record(event.kind, event);
     if (event.kind === "heartbeat") {
       lastHeartbeat = performance.now();
@@ -267,6 +300,13 @@ export async function startMcpSupervisor(options: McpSupervisorOptions) {
     void fail("RUNTIME_EXITED", error.message);
   });
   child.once("exit", (code, signal) => {
+    // A transport error or the watchdog may have saved the verdict already; the
+    // exit facts still attribute the death in the operator log. The D4 incident
+    // was judged "socket hang up" and its exit code never surfaced.
+    if (state.kind === "failed" || state.kind === "failing") {
+      notices.stderr(`[minecraft-supervisor] Runtime exited after the failure verdict: code=${code}, signal=${signal}.`);
+      return;
+    }
     void fail("RUNTIME_EXITED", `Runtime exited: code=${code}, signal=${signal}.`);
   });
   const watchdog = setInterval(() => {

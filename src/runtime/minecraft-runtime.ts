@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { type Action, type ActionOutput, type ActionResult, actionSqlQueries, createActions, StrongholdEyeFlights } from "../actions/index.js";
-import { AsyncActions, ExecutionStore } from "../runner/async-actions.js";
+import { AsyncActions, ExecutionStore, type UnretrievedResult } from "../runner/async-actions.js";
 import {
   readRequestIncidents,
   recordIncident,
@@ -73,6 +73,13 @@ export interface MinecraftRuntimeOptions {
    */
   readonly searchLimits?: SearchLimits;
   readonly onDisconnect?: (reason: string) => void;
+  /**
+   * Called with the full set of settled results no caller has retrieved, on
+   * every change — recovery at startup, settlement, and retrieval. The
+   * supervising host turns this into an IPC report so a runtime death can still
+   * name the result the caller is owed. In-process callers omit it.
+   */
+  readonly onUnretrievedChange?: (unretrieved: UnretrievedResult[]) => void;
   /** A replacement receives the same perception, footing and budgets as every reflex. */
   readonly createCombatController?: typeof createCombatController;
   /** Optional field replacement for controlled navigation comparisons. */
@@ -176,6 +183,7 @@ class AttachedMinecraftRuntime implements MinecraftRuntime {
     private readonly connectionLost: (reason: string) => void,
     private readonly combat: CombatController,
     private readonly survival: SurvivalObserver,
+    onUnretrievedChange?: (unretrieved: UnretrievedResult[]) => void,
   ) {
     this.#bot = bot;
     this.#botData = botData;
@@ -208,7 +216,7 @@ class AttachedMinecraftRuntime implements MinecraftRuntime {
         survival: { ...status, request: output.request ?? status.request },
       };
     };
-    this.asyncActions = new AsyncActions(runner, this.run, new ExecutionStore(botData, bot.username));
+    this.asyncActions = new AsyncActions(runner, this.run, new ExecutionStore(botData, bot.username), onUnretrievedChange);
   }
 
   readRequestIncidents(requestId: number): IncidentReference[] {
@@ -493,5 +501,6 @@ export async function createMinecraftRuntime(
     connectionLost,
     combat,
     survival,
+    options.onUnretrievedChange,
   );
 }

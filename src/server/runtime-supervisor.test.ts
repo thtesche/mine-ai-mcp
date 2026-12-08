@@ -247,6 +247,53 @@ concurrentTests({
     assert.equal((await fetch(`${url}/health`)).status, 200);
     assert.deepEqual(await readdir(run.directory), [], "Surviving work must not write an incident.");
   },
+  "a runtime that dies leaving a settled result unretrieved names it in the failure": async () => {
+    await using run = await supervised("orphan-result");
+    const { url } = run;
+    await whenHealthy(url);
+
+    // The fish-validation run lost exactly this shape: an admitted action
+    // settled, the runtime died before its result was retrieved, and the
+    // RUNTIME_EXITED answer named nothing the caller could act on.
+    const response = await fetch(`${url}/orphan`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 77, method: "tools/call", params: { name: "fish_item" } }),
+    });
+    const body = (await response.json()) as { error?: { data?: { unretrievedActionId?: string } } };
+    assert.equal(
+      body.error?.data?.unretrievedActionId,
+      "orphan-action-9",
+      "The pending request must be told which result the dead runtime left behind.",
+    );
+
+    const health = await fetch(`${url}/health`);
+    assert.equal(health.status, 503);
+    const status = (await health.json()) as { runtime: { failure: { unretrievedActionId?: string } } };
+    assert.equal(status.runtime.failure.unretrievedActionId, "orphan-action-9");
+  },
+  "a runtime that crashes leaves its last stderr in the incident": async () => {
+    await using run = await supervised("stderr-attribution");
+    const { url } = run;
+    await whenHealthy(url);
+
+    const response = await fetch(`${url}/crash`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 76, method: "tools/call", params: { name: "crash" } }),
+    });
+    await response.text();
+
+    const health = await fetch(`${url}/health`);
+    assert.equal(health.status, 503);
+    const status = (await health.json()) as { runtime: { failure: { incident: { artifact: { path: string } } } } };
+    const incident = await readFile(status.runtime.failure.incident.artifact.path, "utf8");
+    assert.match(
+      incident,
+      /TypeError: fixture crashed on a live request/,
+      "The child's crash stack must survive its exit so the next failure is attributable.",
+    );
+  },
 });
 
 test("a runtime launch failure stays observable and can be closed", { timeout: 5000 }, async () => {
