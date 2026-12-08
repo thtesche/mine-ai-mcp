@@ -102,17 +102,64 @@ export async function startMcpSupervisor(options: McpSupervisorOptions) {
   // The runtime's stderr, piped instead of inherited so its crash stack is kept
   // for the incident even when the process is already gone. Bounded to the most
   // recent bytes; every chunk is also forwarded to this process's stderr, so the
-  // host log keeps the live stream it used to inherit.
+  // host log keeps the live stream it used to inherit. The cap keeps whole
+  // chunks, so a burst larger than the cap can start the retained suffix inside
+  // a multi-byte character and the tail may open with replacement characters:
+  // bounded memory is the point, exact character alignment of the cut is not.
   const stderrTail: Buffer[] = [];
   let stderrTailBytes = 0;
   const STDERR_TAIL_BYTES = 32 * 1024;
+  let stderrBackpressured = false;
+  let onHostLogDrain: (() => void) | null = null;
+  const releaseStderrBackpressure = () => {
+    if (!stderrBackpressured) return;
+    stderrBackpressured = false;
+    if (onHostLogDrain) process.stderr.off("drain", onHostLogDrain);
+    onHostLogDrain = null;
+    child?.stderr?.resume();
+  };
   const recordStderr = (chunk: Buffer) => {
-    process.stderr.write(chunk);
+    // The incident ring first: the tail must not depend on the host log.
     stderrTail.push(chunk);
     stderrTailBytes += chunk.length;
     while (stderrTailBytes > STDERR_TAIL_BYTES && stderrTail.length > 1) stderrTailBytes -= stderrTail.shift()!.length;
+    if (process.stderr.write(chunk)) return;
+    // The host log is slower than the child's output: pause the child's pipe
+    // instead of letting the forwarded stream grow without bound in this
+    // process. The host log's drain — or a failure verdict, before it reads the
+    // pipe — resumes it.
+    if (!stderrBackpressured) {
+      stderrBackpressured = true;
+      child?.stderr?.pause();
+      onHostLogDrain = () => releaseStderrBackpressure();
+      process.stderr.once("drain", onHostLogDrain);
+    }
   };
   const stderrText = () => (stderrTail.length === 0 ? "" : Buffer.concat(stderrTail).toString("utf8"));
+  // A verdict must not snapshot stderr while the pipe is still live: a chunk
+  // in flight when the failure fires is lost from the artifact, and the pipe
+  // can keep delivering bytes after the child's own exit. The write side ends
+  // with the child or its SIGKILL, so waiting for the pipe to end first gives
+  // every verdict one order: the pipe ends, then the incident is written. The
+  // wait is bounded by the liveness allowance — a descriptor held open by a
+  // survivor of the runtime must never hold the verdict hostage.
+  const drainStderr = async (): Promise<void> => {
+    const stderr = child?.stderr;
+    if (!stderr || stderr.destroyed || stderr.readableEnded) return;
+    releaseStderrBackpressure();
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        stderr.off("end", done);
+        stderr.off("close", done);
+        stderr.off("error", done);
+        resolve();
+      };
+      stderr.once("end", done);
+      stderr.once("close", done);
+      stderr.once("error", done);
+      setTimeout(done, unresponsiveMs).unref();
+    });
+  };
   const recorder = new IncidentRecorder(
     { instanceId: options.instanceId, source: options.source },
     (capture) =>
@@ -150,6 +197,15 @@ export async function startMcpSupervisor(options: McpSupervisorOptions) {
     const observedAt = new Date().toISOString();
     const requestId = activity?.active.find((scope) => scope.owner.requestId != null)?.owner.requestId ?? null;
     const precedingRequestId = requestId === null ? (activity?.precedingRequestId ?? null) : null;
+    // Stop only the child we spawned. SIGKILL also covers an event loop that
+    // cannot process SIGTERM; it never asks that loop to perform its own rescue.
+    child?.kill("SIGKILL");
+    // Drain before the incident: the pipe can still deliver buffered bytes
+    // after the child's exit, and a snapshot taken while it runs would race the
+    // close and lose or tear them. The kill above ends the write side, so the
+    // wait below is bounded by the liveness allowance even if a survivor holds
+    // the descriptor open.
+    await drainStderr();
     recorder.record("runtime_failure", {
       code,
       message,
@@ -164,9 +220,6 @@ export async function startMcpSupervisor(options: McpSupervisorOptions) {
       ...(unretrieved.length > 0 ? { unretrieved } : {}),
       ...(stderrTail.length > 0 ? { stderrTail: stderrText() } : {}),
     });
-    // Stop only the child we spawned. SIGKILL also covers an event loop that
-    // cannot process SIGTERM; it never asks that loop to perform its own rescue.
-    child?.kill("SIGKILL");
     const captured = await recorder.capture(
       code === "RUNTIME_UNRESPONSIVE" ? "runtime_unresponsive" : "runtime_exited",
       requestId,
@@ -206,7 +259,18 @@ export async function startMcpSupervisor(options: McpSupervisorOptions) {
   const app = createMcpExpressApp({ host: options.host, allowedHosts: ["127.0.0.1", "localhost", "[::1]"] });
   app.use((request, response) => {
     if (request.method === "GET" && request.path === "/diagnostics/runtime") {
-      response.json({ state: state.kind, heartbeatAgeMs: performance.now() - lastHeartbeat, activity, heartbeat });
+      // The unretrieved result the supervisor holds is part of readiness, not
+      // only of a failure: a probe must see the debt while the runtime keeps
+      // working. Singular like RuntimeFailure.unretrievedActionId — the
+      // retrieval gate never lets more than one record go outstanding. Always
+      // present, null when no result is owed.
+      response.json({
+        state: state.kind,
+        heartbeatAgeMs: performance.now() - lastHeartbeat,
+        unretrievedActionId: unretrieved[0]?.actionId ?? null,
+        activity,
+        heartbeat,
+      });
       return;
     }
     const parsed = envelopeSchema.safeParse(request.body);
@@ -219,7 +283,11 @@ export async function startMcpSupervisor(options: McpSupervisorOptions) {
       }
       response.status(503).json({
         ok: false,
-        runtime: { state: state.kind, failure },
+        // The same singular unretrieved id the failure envelope carries, but
+        // visible in every not-ready state: while the runtime starts or saves a
+        // failure there is no envelope yet, and the debt must not hide until a
+        // verdict lands. Null when no result is owed.
+        runtime: { state: state.kind, failure, unretrievedActionId: unretrieved[0]?.actionId ?? null },
         minecraft: { connected: false },
         error: failure
           ? `[${failure.code}] ${failure.message}`

@@ -294,6 +294,103 @@ concurrentTests({
       "The child's crash stack must survive its exit so the next failure is attributable.",
     );
   },
+  "stderr that arrives after the child's own exit still reaches the incident": async () => {
+    await using run = await supervised("stderr-after-exit");
+    const { url } = run;
+    await whenHealthy(url);
+
+    // A survivor of the runtime holds the stderr pipe open past its exit and
+    // delivers the last words afterwards. A verdict that snapshots the pipe
+    // while the child dies loses them; the incident must contain both lines.
+    const response = await fetch(`${url}/late-stderr`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 79, method: "tools/call", params: { name: "late-stderr" } }),
+    });
+    await response.text().catch(() => "");
+
+    type FailedHealth = { runtime: { state: string; failure: { incident: { artifact: { path: string } } } } };
+    let failed: FailedHealth | undefined;
+    const deadline = Date.now() + 10_000;
+    while (!failed && Date.now() < deadline) {
+      await delay(20);
+      const health = await fetch(`${url}/health`);
+      if (health.status !== 503) continue;
+      const body = (await health.json()) as FailedHealth;
+      if (body.runtime.state === "failed") failed = body;
+    }
+    assert.ok(failed, "The late-stderr exit must reach a failure verdict.");
+
+    const incident = await readFile(failed.runtime.failure.incident.artifact.path, "utf8");
+    assert.match(incident, /EARLY-stderr-before-exit/);
+    assert.match(
+      incident,
+      /LATE-stderr-after-child-exit/,
+      "The verdict must wait for the stderr pipe to end, so bytes delivered after the child's exit are not lost.",
+    );
+  },
+  "the readiness surface names an unretrieved result while the runtime is healthy": async () => {
+    await using run = await supervised("healthy-debt");
+    const { url } = run;
+    await whenHealthy(url);
+
+    // The failure envelope names an orphaned result; the readiness surfaces must
+    // too, while the runtime keeps working: a probe that only reads health must
+    // see the debt before any verdict exists.
+    assert.equal(await (await fetch(`${url}/debt`)).text(), "accepted");
+
+    type DiagnosticsBody = { state?: string; unretrievedActionId?: string };
+    let diagnostics: DiagnosticsBody | undefined;
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      await delay(20);
+      const body = (await (await fetch(`${url}/diagnostics/runtime`)).json()) as DiagnosticsBody;
+      if (body.unretrievedActionId !== undefined) {
+        diagnostics = body;
+        break;
+      }
+    }
+    assert.ok(diagnostics, "/diagnostics/runtime must name the unretrieved result the supervisor holds.");
+    assert.equal(diagnostics.state, "ready");
+    assert.equal(
+      diagnostics.unretrievedActionId,
+      "debt-action-3",
+      "/diagnostics/runtime must carry the unretrieved result the supervisor holds, not only the failure envelope.",
+    );
+    assert.equal((await fetch(`${url}/health`)).status, 200, "Naming the debt must not disturb a healthy runtime.");
+  },
+  "a runtime that starts with a recovered unretrieved result names it before readiness": async () => {
+    // The shape a restarted host recovers: the debt is reported before the
+    // first heartbeat, and readiness is held back so the starting 503 can be
+    // observed while the supervisor already knows about the debt.
+    await using run = await supervised("startup-debt", () => ({
+      executable,
+      args: [
+        ...process.execArgv,
+        fileURLToPath(new URL("../test-support/wedged-runtime.ts", import.meta.url)),
+        JSON.stringify({ ...FIXTURE_TIMING, startupDebt: true, readyDelayMs: 2_000 }),
+      ],
+    }));
+    const { url } = run;
+
+    type StartingHealth = { runtime?: { state?: string; unretrievedActionId?: string } };
+    let seen: StartingHealth | undefined;
+    const deadline = Date.now() + 1_500;
+    while (Date.now() < deadline) {
+      const body = (await (await fetch(`${url}/health`)).json()) as StartingHealth;
+      if (body.runtime?.unretrievedActionId === "startup-debt-3") {
+        seen = body;
+        break;
+      }
+      await delay(20);
+    }
+    assert.ok(
+      seen,
+      "The starting 503 must carry the unretrieved result, not only the failure envelope that follows it.",
+    );
+    assert.equal(seen.runtime?.unretrievedActionId, "startup-debt-3");
+    assert.equal(seen.runtime?.state, "starting");
+  },
 });
 
 test("a runtime launch failure stays observable and can be closed", { timeout: 5000 }, async () => {
