@@ -197,6 +197,11 @@ async function hop(carver: Carver, waypoint: Point): Promise<NavigateResult> {
 }
 
 const UNSUPPORTED_GROUND = /ground in that column is at y=(-?\d+)/;
+// The shore column can hold more than one standable floor (a cave roof under the
+// surface), and an omitted goal height refuses to choose between them. The refusal
+// names every floor it observed; the retry picks the topmost - the surface the
+// staircase should start from (docs/tunnel-to-design.md 5.3).
+const HEIGHT_REQUIRED = /standable feet heights: ([^.]*)\./;
 
 async function tunnelTo(
   bot: Bot,
@@ -281,12 +286,28 @@ async function tunnelTo(
     if (aim) {
       shoreDistanceBlocks = aim.distance;
       if (dist2d(feetOf(bot), aim.aim) > 1) {
-        const shore = await runNavigate(
+        let shore = await runNavigate(
           bot,
           { x: aim.aim.x, y: null, z: aim.aim.z, range: 1, dig: true, scaffold: true, build: false },
           context,
           { createMovements, navigate: navigation.navigate },
         );
+        // Auto-y: a shore column with two standable floors refuses an omitted height
+        // ([NAVIGATION_HEIGHT_REQUIRED]); run316/317 spent every dig try on that
+        // refusal. The retry names the topmost observed floor and walks there.
+        for (let retry = 0; retry < 3 && shore.status !== "succeeded"; retry += 1) {
+          const heights = HEIGHT_REQUIRED.exec(shore.error ?? "");
+          const floors = heights
+            ? heights[1].split(",").map((text) => Number(text.trim())).filter(Number.isInteger)
+            : [];
+          if (floors.length === 0) break;
+          shore = await runNavigate(
+            bot,
+            { x: aim.aim.x, y: Math.max(...floors), z: aim.aim.z, range: 1, dig: true, scaffold: true, build: false },
+            context,
+            { createMovements, navigate: navigation.navigate },
+          );
+        }
         if (shore.status !== "succeeded")
           throw new Error(`Could not reach dry land near ${aim.aim.x}, ${aim.aim.z}: ${shore.error ?? "stopped"}`);
       }
