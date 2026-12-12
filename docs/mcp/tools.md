@@ -256,12 +256,12 @@ portal and waits for arrival. Add `allow_low_supplies: true` to override its
 supply warning.
 
 Before entering the End, `enter_end_portal` requires a personal respawn bed
-confirmed by a native sleep event in the current session within
-`respawn_within` blocks (default 128). Mineflayer's `spawnPoint` is the world
-spawn used by compasses, so it is not used as bed evidence. A loaded confirmed
-bed is checked again before entry; an unloaded bed remains an earlier
-observation, not proof that the block still exists. Missing, stale, or distant
-evidence is refused unless `allow_distant_respawn: true`. Return to the
+recorded in the current session by a night sleep or an accepted daytime bed
+click, within `respawn_within` blocks (default 128). Mineflayer's `spawnPoint`
+is the world spawn used by compasses, so it is not used as bed evidence. A
+loaded confirmed bed is checked again before entry; an unloaded bed remains an
+earlier observation, not proof that the block still exists. Missing, stale, or
+distant evidence is refused unless `allow_distant_respawn: true`. Return to the
 Overworld is exempt.
 
 Results name the starting and ending dimensions. `remainingDistance` is null
@@ -793,8 +793,11 @@ carried match is selected. Earlier entries can move items used by later entries.
 
 Use `sleep` to skip the night or set the player's respawn point. It
 takes no tool-specific arguments. Success proves the bot reached a bed within 32
-blocks or placed one from inventory, entered the bed without hostile
-interference, and woke when morning arrived or the respawn point was set.
+blocks or placed one from inventory and the server accepted the bed: at night
+it entered the bed without hostile interference and woke at morning; by day
+the click sets the respawn point without sleeping (`respawnSet: true`,
+`asleep: false`). Either way the accepted bed is recorded as the bot's
+personal respawn, which is the evidence the End portal guard reads.
 Defined in [src/actions/sleep/contract.ts](../../src/actions/sleep/contract.ts).
 
 ### `raw_action`
