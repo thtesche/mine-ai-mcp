@@ -75,6 +75,7 @@ export { observeMineflayerBlock } from "./mineflayer/world.js";
 export type { MineflayerBlock } from "./mineflayer/world.js";
 export type { MovementPolicy } from "./movements/policy.js";
 export type { StepField, StepFieldProvider } from "./step-field.js";
+export { combineStepFields } from "./step-field.js";
 
 export type { NavigationEvent } from "./telemetry/index.js";
 

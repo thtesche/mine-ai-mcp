@@ -645,6 +645,10 @@ function stepHazard(context: MovementGenerationContext, x: number, y: number, z:
  * reported a movement failure for what was a clean landing one block along.
  * The cell one further in the direction of travel is a valid arrival when the
  * bot could stand there.
+ *
+ * Standing there is judged by the same policy that judges every planned cell:
+ * the Run320 evade route ended beside lava where the cell one block further —
+ * free to a body carrying momentum, and never asked about — was the lava.
  */
 function arrivals(
   context: MovementGenerationContext,
@@ -660,7 +664,8 @@ function arrivals(
     isPassable(cells.look(x, y, z)) &&
     isHeadPassable(cells.look(x, y + 1, z)) &&
     isSafeSupport(cells.look(x, y - 1, z)) &&
-    !hasUnstableFallingSupport(context.view.blockAt, x, y - 1, z);
+    !hasUnstableFallingSupport(context.view.blockAt, x, y - 1, z) &&
+    cells.stepPenalty(x, y, z, context.policy) !== null;
   return clear ? [destination, { x, y, z }] : [destination];
 }
 

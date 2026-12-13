@@ -10,6 +10,7 @@ export * from "./combat/controller.js";
 export * from "./perception/combat/threats.js";
 export type { HostileResponse } from "./policy/combat/response.js";
 export * from "./positioning/combat/hostile-field.js";
+export * from "./positioning/environment/lava-field.js";
 export { HOSTILE_REFLEX, attachHostileReflex, type HostileReflex } from "./reflexes/hostile.js";
 export type { CombatStyle } from "./weapons/equipment.js";
 export { carriesCombatWeapon, carriesRangedWeapon } from "./weapons/equipment.js";

@@ -28,7 +28,7 @@ import {
 import { observeIncidents } from "../diagnostics/incident-observer.js";
 import { INCIDENT_HISTORY_MS, type IncidentProvenance } from "../diagnostics/incident-recorder.js";
 import { ExecutionScope, observeExecution } from "../execution/execution-scope.js";
-import { createNavigationRuntime, type NavigationRuntime, type SearchLimits } from "../navigation/index.js";
+import { combineStepFields, createNavigationRuntime, type NavigationRuntime, type SearchLimits } from "../navigation/index.js";
 import type { StepFieldProvider } from "../navigation/step-field.js";
 import { ActionRunner } from "../runner/action-runner.js";
 import { attachIdleWaterControl } from "../survival/baseline/idle-water.js";
@@ -37,7 +37,7 @@ import type { SurvivalStatus } from "../survival/evidence/contract.js";
 import { attachSurvivalReceipts } from "./survival-events.js";
 import { SurvivalObserver } from "../survival/evidence/status.js";
 import { attachEndermanGazeControl } from "../survival/guards/enderman-gaze.js";
-import { createCombatController, createHostileStepFieldProvider, type CombatController } from "../survival/index.js";
+import { createCombatController, createHostileStepFieldProvider, createLavaStepFieldProvider, type CombatController } from "../survival/index.js";
 import { attachBreathReflex } from "../survival/reflexes/breath.js";
 import { attachDragonReflex } from "../survival/reflexes/dragon.js";
 import { attachFireReflex } from "../survival/reflexes/fire.js";
@@ -480,10 +480,16 @@ export async function createMinecraftRuntime(
   // of who is a threat, so the one place that can join them. Every route the
   // bot takes from here is priced to prefer going around a hostile; combat's
   // own routes, which walk toward one on purpose, pass `stepField: null`.
+  // Loaded lava is priced into the same field: a cell beside lava is free to
+  // the policy, and the Run320 evade showed the body arriving in it anyway.
   navigation.setStepFieldProvider(
-    options.stepFieldProvider ?? createHostileStepFieldProvider(
-      bot, hostiles.threats, hostiles.activeResponse, () => combat.policy.effective.navigation,
-    ),
+    options.stepFieldProvider ??
+      combineStepFields(
+        createHostileStepFieldProvider(
+          bot, hostiles.threats, hostiles.activeResponse, () => combat.policy.effective.navigation,
+        ),
+        createLavaStepFieldProvider(bot),
+      ),
   );
   resources.use(attachHungerReflex(bot, reflexes, combat, combat.policy));
 

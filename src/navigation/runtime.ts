@@ -94,6 +94,39 @@ export function avoidingObservedBreath(movements: MovementPolicy, clouds: readon
   };
 }
 
+/**
+ * `movements`, refusing any jump whose arc passes through lava or another
+ * damaging block at feet or head height. The policy refuses the damaging
+ * cell itself, but a jump crosses the cells between: on 2026-12-12 an evade
+ * re-flick sent the bot sprint-jumping along a lava shore and its arcs carried
+ * the body over lava the plan never named a step in. The same arc samples the
+ * breath wrapper takes, at the same heights.
+ */
+export function avoidingObservedLavaArcs(movements: MovementPolicy, world: WorldView): MovementPolicy {
+  const burning = (x: number, y: number, z: number): boolean => {
+    const block = world.blockAt(x, y, z);
+    return block.kind === "loaded" && (block.traits.liquid === "lava" || block.traits.damaging);
+  };
+  return {
+    ...movements,
+    get scaffold() {
+      return movements.scaffold;
+    },
+    decideMovement(kind, from, to) {
+      const base = movements.decideMovement?.(kind, from, to) ?? { kind: "allowed" };
+      if (base.kind === "prohibited" || !JUMPS.has(kind)) return base;
+      const dx = to.x - from.x, dz = to.z - from.z;
+      for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+        const x = Math.floor(from.x + 0.5 + dx * t);
+        const z = Math.floor(from.z + 0.5 + dz * t);
+        if (burning(x, from.y, z) || burning(x, from.y + 1, z))
+          return { kind: "prohibited", reason: "The jump would arc over lava or fire" };
+      }
+      return base;
+    },
+  };
+}
+
 /** Build the navigation runtime for one connected Mineflayer bot. */
 /**
  * `defaultSearchLimits` raises (or lowers) the inline search budgets every
@@ -200,8 +233,12 @@ export function createNavigationRuntime(bot: Bot, defaultSearchLimits?: SearchLi
         // fireball radius. Ordinary cloud growth must not cancel each step.
         const clouds = readDragonCloudHazards(bot);
         const start = bot.entity.position.floored().offset(0.5, 0, 0.5);
-        const movements: MovementPolicy =
-          clouds.length === 0 ? options.movements : avoidingObservedBreath(options.movements, clouds, start);
+        // The lava-arc check is over static blocks and answers for every
+        // route; the breath check only exists while a cloud is observed.
+        const movements: MovementPolicy = avoidingObservedLavaArcs(
+          clouds.length === 0 ? options.movements : avoidingObservedBreath(options.movements, clouds, start),
+          world,
+        );
         // Cloud appearance, removal, or growth changes safety without a block change. Rebuild
         // this same requested route after physical release, unless its caller
         // stopped it or a defensive takeover cancelled the action.

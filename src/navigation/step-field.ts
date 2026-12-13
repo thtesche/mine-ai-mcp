@@ -37,3 +37,23 @@ export interface StepField {
  * and leaves the search identical to one with no field registered at all.
  */
 export type StepFieldProvider = () => StepField | null;
+
+/**
+ * One field from several providers: the costs add and the fingerprints
+ * concatenate, so the joined field changes whenever any of its parts does.
+ * A provider answering null contributes nothing, and all-null is null — the
+ * common answer, leaving the search exactly as it was.
+ */
+export function combineStepFields(...providers: readonly StepFieldProvider[]): StepFieldProvider {
+  const live = providers.filter((provider) => provider !== undefined && provider !== null);
+  if (live.length === 1 && live[0] !== undefined) return live[0]!;
+  return () => {
+    const fields = live.map((provider) => provider()).filter((field): field is StepField => field !== null);
+    if (fields.length === 0) return null;
+    if (fields.length === 1) return fields[0]!;
+    return {
+      costAt: (x, y, z) => fields.reduce((total, field) => total + field.costAt(x, y, z), 0),
+      fingerprint: fields.map((field) => field.fingerprint).join(";"),
+    };
+  };
+}

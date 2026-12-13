@@ -1,6 +1,6 @@
 import { exactBlockGoal } from "./goals/index.js";
 import { createMovementPolicy } from "./movements/policy.js";
-import { avoidingObservedBreath, createMovements, createNavigationRuntime } from "./runtime.js";
+import { avoidingObservedBreath, avoidingObservedLavaArcs, createMovements, createNavigationRuntime } from "./runtime.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { botFixture } from "../test-support/bot.js";
@@ -85,6 +85,39 @@ test("a step-up whose jump rises into breath above its landing is refused", () =
     "a block lower, the jump's head stays below the cloud");
   assert.equal(movements.decideMovement?.("step_up", { x: -36, y: 77, z: 10 }, { x: -36, y: 78, z: 11 }).kind, "allowed",
     "beyond the radius a jump is free");
+});
+
+/**
+ * Run320 (2026-12-13, it55): an evade re-flick sent the bot sprint-jumping along a
+ * lava shore. The lava cell itself is prohibited, but the jump's arc crosses
+ * cells the plan never named a step in, and the body followed the arc into
+ * the lava. The arc wrapper refuses exactly those jumps.
+ */
+test("a jump whose arc passes over lava or fire is refused, walking is not", () => {
+  const world = flatWorld();
+  world.load({ x: 2, y: 63, z: 0 }, { stateId: 2, collisionShapes: [], traits: { empty: true, liquid: "lava" } });
+  world.load({ x: -3, y: 63, z: 0 }, { stateId: 3, collisionShapes: [], traits: { damaging: true } });
+  const movements = avoidingObservedLavaArcs(createMovementPolicy(), world);
+  assert.equal(
+    movements.decideMovement?.("sprint_jump", { x: 0, y: 63, z: 0 }, { x: 4, y: 63, z: 0 }).kind,
+    "prohibited",
+    "the arc crosses the lava at x 2",
+  );
+  assert.equal(
+    movements.decideMovement?.("jump", { x: -1, y: 63, z: 0 }, { x: -5, y: 63, z: 0 }).kind,
+    "prohibited",
+    "fire burns the arc too",
+  );
+  assert.equal(
+    movements.decideMovement?.("sprint_jump", { x: 0, y: 65, z: 0 }, { x: 4, y: 65, z: 0 }).kind ?? "allowed",
+    "allowed",
+    "two blocks above the lava the arc is clear",
+  );
+  assert.equal(
+    movements.decideMovement?.("walk", { x: 0, y: 63, z: 0 }, { x: 4, y: 63, z: 0 }).kind ?? "allowed",
+    "allowed",
+    "walking is the policy's answer, not the arc's",
+  );
 });
 
 /**

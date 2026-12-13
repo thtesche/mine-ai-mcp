@@ -1,8 +1,8 @@
 import { HORIZONTAL_TICKS_PER_BLOCK, exactBlockGoal } from "../goals/index.js";
 import { IncrementalSearch } from "../search/search.js";
 import { MemoryWorld } from "../world/memory-world.js";
-import { blockKey } from "../world/world.js";
-import { createMovementPolicy } from "./policy.js";
+import { blockKey, type WorldView } from "../world/world.js";
+import { createMovementPolicy, type PolicyDecision } from "./policy.js";
 import type { StepField } from "../step-field.js";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -990,4 +990,38 @@ test("a supplied step field is charged on the cell it prices", () => {
     (movement) => movement.step.to.z === 1 && movement.step.to.x === 0,
   );
   assert.equal(north?.step.cost.hazardPenalty, 0);
+});
+
+/**
+ * Run320 (2026-12-13, it55): an evade route ended beside lava at y -39 and the
+ * body's momentum carried it one block further, into the lava. The extension
+ * cell was a valid arrival because nothing asked the policy about it; the
+ * policy refuses lava, so it must be asked.
+ */
+test("a drop's momentum extension is refused where the policy refuses that cell", () => {
+  const world = new MemoryWorld();
+  for (let x = -2; x <= 4; x += 1)
+    for (let z = -1; z <= 1; z += 1) {
+      world.load({ x, y: 61, z }, SOLID);
+      for (const y of [62, 63, 64]) world.load({ x, y, z }, AIR);
+    }
+  world.load({ x: 2, y: 62, z: 0 }, LAVA);
+  const lavaRefusing = {
+    decideStep: (x: number, y: number, z: number, view: WorldView): PolicyDecision => {
+      const block = view.blockAt(x, y, z);
+      return block.kind === "loaded" && block.traits.liquid === "lava"
+        ? { kind: "prohibited", reason: "lava" }
+        : { kind: "allowed" };
+    },
+  };
+  const movements = generateFrom(world, ORIGIN, { policy: lavaRefusing }).filter(
+    (movement) => movement.step.kind === "drop" && movement.step.to.x === 1 && movement.step.to.y === 62,
+  );
+  assert.ok(movements.length > 0, "the drop itself is offered");
+  for (const movement of movements)
+    assert.deepEqual(
+      movement.step.validArrivals,
+      [{ x: 1, y: 62, z: 0 }],
+      "the one-block-further cell holds lava and is not an arrival",
+    );
 });
